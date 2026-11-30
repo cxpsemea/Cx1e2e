@@ -3,6 +3,7 @@ package types
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -70,7 +71,28 @@ func (m *AuditSessionManager) GetSession(thread int, scope CxQLScope, engine, pl
 	for id := range m.Sessions {
 		session := m.Sessions[id].Session
 		logger.Debugf("Checking session: %v", session.String())
-		if m.Sessions[id].Thread == thread && (session.ProjectID == scope.ProjectID || scope.Corp) && (session.HasLanguage(language) || session.HasPlatform(platform)) && session.Engine == engine {
+
+		var reasons []string
+		if m.Sessions[id].Thread != thread {
+			reasons = append(reasons, fmt.Sprintf("thread mismatch (session thread %d, wanted %d)", m.Sessions[id].Thread, thread))
+		}
+		if session.ProjectID != scope.ProjectID && !scope.Corp {
+			reasons = append(reasons, fmt.Sprintf("project mismatch (session project %v, wanted %v, scope is not corp)", session.ProjectID, scope.ProjectID))
+		}
+		if !session.HasLanguage(language) && !session.HasPlatform(platform) {
+			reasons = append(reasons, fmt.Sprintf("session has neither language %q nor platform %q", language, platform))
+		}
+		if (strings.ToLower(engine) == "sast" && session.Engine != engine) ||
+			((strings.ToLower(engine) == "iac" || strings.ToLower(engine) == "kics") &&
+				(strings.ToLower(session.Engine) != "iac" && strings.ToLower(session.Engine) != "kics")) {
+			reasons = append(reasons, fmt.Sprintf("engine mismatch (session engine %v, wanted %v)", session.Engine, engine))
+		}
+		if len(reasons) > 0 {
+			logger.Debugf("Session %v not valid for reuse: %s", session.String(), strings.Join(reasons, "; "))
+			continue
+		}
+
+		{
 			if time.Since(session.LastHeartbeat) < AuditSessionTimeoutMinutes*time.Minute {
 				if err := cx1client.AuditSessionKeepAlive(session); err != nil {
 					logger.Warnf("Tried to refresh existing audit session %v but failed: %s", session.String(), err)
